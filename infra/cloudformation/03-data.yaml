@@ -1,0 +1,248 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'SocialPlatform - Data Stack (Aurora, DynamoDB, ElastiCache, S3)'
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [dev, staging, prod]
+    Default: dev
+  DBMasterUsername:
+    Type: String
+    Default: socialadmin
+  DBMasterPassword:
+    Type: String
+    NoEcho: true
+  AuroraMinACU:
+    Type: Number
+    Default: 0.5
+  AuroraMaxACU:
+    Type: Number
+    Default: 4
+
+Conditions:
+  IsProd: !Equals [!Ref Environment, prod]
+
+Resources:
+  # ──────────────── Aurora PostgreSQL Serverless v2 ────────────────
+  DBSubnetGroup:
+    Type: AWS::RDS::DBSubnetGroup
+    Properties:
+      DBSubnetGroupDescription: 'Aurora subnet group'
+      SubnetIds:
+        - !ImportValue !Sub '${Environment}-PrivateSubnetA'
+        - !ImportValue !Sub '${Environment}-PrivateSubnetB'
+
+  AuroraCluster:
+    Type: AWS::RDS::DBCluster
+    Properties:
+      DBClusterIdentifier: !Sub 'socialplatform-${Environment}'
+      Engine: aurora-postgresql
+      EngineVersion: '15.4'
+      DatabaseName: social_db
+      MasterUsername: !Ref DBMasterUsername
+      MasterUserPassword: !Ref DBMasterPassword
+      ServerlessV2ScalingConfiguration:
+        MinCapacity: !Ref AuroraMinACU
+        MaxCapacity: !Ref AuroraMaxACU
+      DBSubnetGroupName: !Ref DBSubnetGroup
+      VpcSecurityGroupIds:
+        - !ImportValue !Sub '${Environment}-DatabaseSecurityGroupId'
+      BackupRetentionPeriod: !If [IsProd, 7, 1]
+      DeletionProtection: !If [IsProd, true, false]
+      EnableHttpEndpoint: true   # Data API for Lambda access
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+
+  AuroraInstance:
+    Type: AWS::RDS::DBInstance
+    Properties:
+      DBInstanceClass: db.serverless
+      Engine: aurora-postgresql
+      DBClusterIdentifier: !Ref AuroraCluster
+      PubliclyAccessible: false
+
+  # Store DB password in Secrets Manager
+  DBSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: !Sub '/socialplatform/${Environment}/db-password'
+      Description: 'Aurora master password'
+      SecretString: !Sub '{"username":"${DBMasterUsername}","password":"${DBMasterPassword}","host":"${AuroraCluster.Endpoint.Address}","port":"5432","dbname":"social_db"}'
+
+  # ──────────────── DynamoDB Tables ────────────────
+  LikesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub 'socialplatform-${Environment}-likes'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: post_id
+          AttributeType: S
+        - AttributeName: user_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: post_id
+          KeyType: HASH
+        - AttributeName: user_id
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: user-likes-index
+          KeySchema:
+            - AttributeName: user_id
+              KeyType: HASH
+            - AttributeName: post_id
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: !If [IsProd, true, false]
+
+  NewsfeedTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub 'socialplatform-${Environment}-newsfeed'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: user_id
+          AttributeType: S
+        - AttributeName: created_at
+          AttributeType: S
+      KeySchema:
+        - AttributeName: user_id
+          KeyType: HASH
+        - AttributeName: created_at
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+
+  NotificationsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub 'socialplatform-${Environment}-notifications'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: user_id
+          AttributeType: S
+        - AttributeName: created_at
+          AttributeType: S
+      KeySchema:
+        - AttributeName: user_id
+          KeyType: HASH
+        - AttributeName: created_at
+          KeyType: RANGE
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+
+  # ──────────────── ElastiCache Redis ────────────────
+  CacheSubnetGroup:
+    Type: AWS::ElastiCache::SubnetGroup
+    Properties:
+      Description: 'ElastiCache subnet group'
+      SubnetIds:
+        - !ImportValue !Sub '${Environment}-PrivateSubnetA'
+        - !ImportValue !Sub '${Environment}-PrivateSubnetB'
+
+  RedisCluster:
+    Type: AWS::ElastiCache::CacheCluster
+    Properties:
+      CacheNodeType: cache.t4g.micro
+      Engine: redis
+      NumCacheNodes: 1
+      CacheSubnetGroupName: !Ref CacheSubnetGroup
+      VpcSecurityGroupIds:
+        - !ImportValue !Sub '${Environment}-DatabaseSecurityGroupId'
+      Tags:
+        - Key: Environment
+          Value: !Ref Environment
+
+  # ──────────────── S3 Media Bucket ────────────────
+  MediaBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'socialplatform-${Environment}-media-${AWS::AccountId}'
+      CorsConfiguration:
+        CorsRules:
+          - AllowedOrigins:
+              - '*'
+            AllowedMethods:
+              - GET
+              - PUT
+              - POST
+            AllowedHeaders:
+              - '*'
+            MaxAge: 3000
+      LifecycleConfiguration:
+        Rules:
+          - Id: TransitionToIA
+            Status: Enabled
+            Transitions:
+              - TransitionInDays: 90
+                StorageClass: STANDARD_IA
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+
+  # ──────────────── Frontend S3 Buckets ────────────────
+  FrontendBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'socialplatform-${Environment}-frontend-${AWS::AccountId}'
+      WebsiteConfiguration:
+        IndexDocument: index.html
+        ErrorDocument: index.html
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: false
+        BlockPublicPolicy: false
+        IgnorePublicAcls: false
+        RestrictPublicBuckets: false
+
+  AdminBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Sub 'socialplatform-${Environment}-admin-${AWS::AccountId}'
+      WebsiteConfiguration:
+        IndexDocument: index.html
+        ErrorDocument: index.html
+
+Outputs:
+  AuroraEndpoint:
+    Value: !GetAtt AuroraCluster.Endpoint.Address
+    Export:
+      Name: !Sub '${Environment}-AuroraEndpoint'
+  DBSecretArn:
+    Value: !Ref DBSecret
+    Export:
+      Name: !Sub '${Environment}-DBSecretArn'
+  RedisEndpoint:
+    Value: !GetAtt RedisCluster.RedisEndpoint.Address
+    Export:
+      Name: !Sub '${Environment}-RedisEndpoint'
+  MediaBucketName:
+    Value: !Ref MediaBucket
+    Export:
+      Name: !Sub '${Environment}-MediaBucketName'
+  FrontendBucketName:
+    Value: !Ref FrontendBucket
+    Export:
+      Name: !Sub '${Environment}-FrontendBucketName'
+  AdminBucketName:
+    Value: !Ref AdminBucket
+    Export:
+      Name: !Sub '${Environment}-AdminBucketName'
+  LikesTableName:
+    Value: !Ref LikesTable
+    Export:
+      Name: !Sub '${Environment}-LikesTableName'
+  NewsfeedTableName:
+    Value: !Ref NewsfeedTable
+    Export:
+      Name: !Sub '${Environment}-NewsfeedTableName'
+  NotificationsTableName:
+    Value: !Ref NotificationsTable
+    Export:
+      Name: !Sub '${Environment}-NotificationsTableName'

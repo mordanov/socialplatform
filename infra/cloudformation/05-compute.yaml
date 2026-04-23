@@ -1,0 +1,360 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'SocialPlatform - Compute Stack (ECS Cluster, ALB, ECR, Task Definitions)'
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [dev, staging, prod]
+    Default: dev
+  ImageTag:
+    Type: String
+    Default: latest
+  ECRAccountId:
+    Type: String
+    Description: AWS Account ID for ECR
+
+Resources:
+  # ──────────────── ECR Repositories ────────────────
+  AuthECR:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub 'socialplatform/${Environment}/auth'
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      LifecyclePolicy:
+        LifecyclePolicyText: '{"rules":[{"rulePriority":1,"selection":{"tagStatus":"untagged","countType":"sinceImagePushed","countUnit":"days","countNumber":7},"action":{"type":"expire"}}]}'
+
+  ContentECR:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub 'socialplatform/${Environment}/content'
+      ImageScanningConfiguration:
+        ScanOnPush: true
+
+  ProfileECR:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub 'socialplatform/${Environment}/profile'
+      ImageScanningConfiguration:
+        ScanOnPush: true
+
+  CommentECR:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub 'socialplatform/${Environment}/comment'
+      ImageScanningConfiguration:
+        ScanOnPush: true
+
+  LikeECR:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub 'socialplatform/${Environment}/like'
+      ImageScanningConfiguration:
+        ScanOnPush: true
+
+  NewsfeedECR:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub 'socialplatform/${Environment}/newsfeed'
+      ImageScanningConfiguration:
+        ScanOnPush: true
+
+  SearchECR:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub 'socialplatform/${Environment}/search'
+      ImageScanningConfiguration:
+        ScanOnPush: true
+
+  NotificationECR:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub 'socialplatform/${Environment}/notification'
+      ImageScanningConfiguration:
+        ScanOnPush: true
+
+  AnalyticsECR:
+    Type: AWS::ECR::Repository
+    Properties:
+      RepositoryName: !Sub 'socialplatform/${Environment}/analytics'
+      ImageScanningConfiguration:
+        ScanOnPush: true
+
+  # ──────────────── ECS Cluster ────────────────
+  ECSCluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterName: !Sub 'socialplatform-${Environment}'
+      CapacityProviders:
+        - FARGATE
+        - FARGATE_SPOT
+      DefaultCapacityProviderStrategy:
+        - CapacityProvider: FARGATE
+          Weight: 1
+      ClusterSettings:
+        - Name: containerInsights
+          Value: enabled
+
+  # ──────────────── IAM Roles ────────────────
+  ECSTaskExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'socialplatform-${Environment}-task-exec-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy
+      Policies:
+        - PolicyName: SecretsAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                  - ssm:GetParameters
+                Resource: '*'
+
+  ECSTaskRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'socialplatform-${Environment}-task-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ecs-tasks.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ServicePermissions
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - sqs:SendMessage
+                  - sqs:ReceiveMessage
+                  - sqs:DeleteMessage
+                  - sqs:GetQueueAttributes
+                Resource: '*'
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:GeneratePresignedUrl
+                Resource:
+                  - !Sub 'arn:aws:s3:::socialplatform-${Environment}-media-*/*'
+              - Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:DeleteItem
+                  - dynamodb:Query
+                  - dynamodb:Scan
+                  - dynamodb:UpdateItem
+                Resource: '*'
+              - Effect: Allow
+                Action:
+                  - cognito-idp:AdminGetUser
+                  - cognito-idp:AdminDeleteUser
+                  - cognito-idp:ListUsers
+                Resource: !ImportValue !Sub '${Environment}-UserPoolArn'
+              - Effect: Allow
+                Action:
+                  - sns:Publish
+                Resource: !ImportValue !Sub '${Environment}-NotificationTopicArn'
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource: !ImportValue !Sub '${Environment}-DBSecretArn'
+
+  # ──────────────── CloudWatch Log Groups ────────────────
+  AuthLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/socialplatform-${Environment}/auth'
+      RetentionInDays: 30
+
+  ContentLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/socialplatform-${Environment}/content'
+      RetentionInDays: 30
+
+  NotificationLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/socialplatform-${Environment}/notification'
+      RetentionInDays: 30
+
+  # ──────────────── ALB ────────────────
+  ALB:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Properties:
+      Name: !Sub 'socialplatform-${Environment}-alb'
+      Scheme: internet-facing
+      Type: application
+      Subnets:
+        - !ImportValue !Sub '${Environment}-PublicSubnetA'
+        - !ImportValue !Sub '${Environment}-PublicSubnetB'
+      SecurityGroups:
+        - !ImportValue !Sub '${Environment}-ALBSecurityGroupId'
+
+  # Default target group (health check)
+  DefaultTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub 'socialplatform-${Environment}-default'
+      Protocol: HTTP
+      Port: 80
+      VpcId: !ImportValue !Sub '${Environment}-VpcId'
+      TargetType: ip
+      HealthCheckPath: /health
+
+  HTTPListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      LoadBalancerArn: !Ref ALB
+      Port: 80
+      Protocol: HTTP
+      DefaultActions:
+        - Type: forward
+          TargetGroupArn: !Ref DefaultTargetGroup
+
+  # Per-service target groups and listener rules
+  AuthTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub 'socialplatform-${Environment}-auth'
+      Protocol: HTTP
+      Port: 8001
+      VpcId: !ImportValue !Sub '${Environment}-VpcId'
+      TargetType: ip
+      HealthCheckPath: /health
+      HealthCheckIntervalSeconds: 30
+
+  AuthListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref HTTPListener
+      Priority: 10
+      Conditions:
+        - Field: path-pattern
+          Values: ['/api/v1/auth*']
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref AuthTargetGroup
+
+  ContentTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub 'socialplatform-${Environment}-content'
+      Protocol: HTTP
+      Port: 8003
+      VpcId: !ImportValue !Sub '${Environment}-VpcId'
+      TargetType: ip
+      HealthCheckPath: /health
+
+  ContentListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref HTTPListener
+      Priority: 20
+      Conditions:
+        - Field: path-pattern
+          Values: ['/api/v1/posts*', '/api/v1/media*']
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref ContentTargetGroup
+
+  NotificationTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub 'socialplatform-${Environment}-notification'
+      Protocol: HTTP
+      Port: 8008
+      VpcId: !ImportValue !Sub '${Environment}-VpcId'
+      TargetType: ip
+      HealthCheckPath: /health
+      # WebSocket requires longer idle timeout — set on ALB level
+
+  NotificationListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref HTTPListener
+      Priority: 30
+      Conditions:
+        - Field: path-pattern
+          Values: ['/api/v1/notifications*', '/ws*']
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref NotificationTargetGroup
+
+  SearchTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub 'socialplatform-${Environment}-search'
+      Protocol: HTTP
+      Port: 8007
+      VpcId: !ImportValue !Sub '${Environment}-VpcId'
+      TargetType: ip
+      HealthCheckPath: /health
+
+  SearchListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref HTTPListener
+      Priority: 40
+      Conditions:
+        - Field: path-pattern
+          Values: ['/api/v1/search*']
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref SearchTargetGroup
+
+  AnalyticsTargetGroup:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Sub 'socialplatform-${Environment}-analytics'
+      Protocol: HTTP
+      Port: 8009
+      VpcId: !ImportValue !Sub '${Environment}-VpcId'
+      TargetType: ip
+      HealthCheckPath: /health
+
+  AnalyticsListenerRule:
+    Type: AWS::ElasticLoadBalancingV2::ListenerRule
+    Properties:
+      ListenerArn: !Ref HTTPListener
+      Priority: 50
+      Conditions:
+        - Field: path-pattern
+          Values: ['/api/v1/analytics*']
+      Actions:
+        - Type: forward
+          TargetGroupArn: !Ref AnalyticsTargetGroup
+
+Outputs:
+  ALBDnsName:
+    Value: !GetAtt ALB.DNSName
+    Export:
+      Name: !Sub '${Environment}-ALBDnsName'
+  ECSClusterName:
+    Value: !Ref ECSCluster
+    Export:
+      Name: !Sub '${Environment}-ECSClusterName'
+  ECSTaskExecutionRoleArn:
+    Value: !GetAtt ECSTaskExecutionRole.Arn
+    Export:
+      Name: !Sub '${Environment}-ECSTaskExecutionRoleArn'
+  ECSTaskRoleArn:
+    Value: !GetAtt ECSTaskRole.Arn
+    Export:
+      Name: !Sub '${Environment}-ECSTaskRoleArn'

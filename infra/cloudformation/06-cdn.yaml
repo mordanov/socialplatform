@@ -1,0 +1,161 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'SocialPlatform - CDN Stack (CloudFront + WAF)'
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [dev, staging, prod]
+    Default: dev
+  AppDomain:
+    Type: String
+    Default: 'app.example.com'
+  AdminDomain:
+    Type: String
+    Default: 'admin.example.com'
+
+Resources:
+  # ──────────────── WAF Web ACL ────────────────
+  WAFWebACL:
+    Type: AWS::WAFv2::WebACL
+    Properties:
+      Name: !Sub 'socialplatform-${Environment}-waf'
+      Scope: CLOUDFRONT
+      DefaultAction:
+        Allow: {}
+      Rules:
+        - Name: AWSManagedRulesCommonRuleSet
+          Priority: 1
+          OverrideAction:
+            None: {}
+          Statement:
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesCommonRuleSet
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: CommonRuleSet
+        - Name: RateLimit
+          Priority: 2
+          Action:
+            Block: {}
+          Statement:
+            RateBasedStatement:
+              Limit: 2000
+              AggregateKeyType: IP
+          VisibilityConfig:
+            SampledRequestsEnabled: true
+            CloudWatchMetricsEnabled: true
+            MetricName: RateLimit
+      VisibilityConfig:
+        SampledRequestsEnabled: true
+        CloudWatchMetricsEnabled: true
+        MetricName: !Sub 'socialplatform-${Environment}-waf'
+
+  # ──────────────── Main App CloudFront ────────────────
+  AppOriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub 'socialplatform-${Environment}-app-oac'
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  AppDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub 'SocialPlatform ${Environment} - Main App'
+        DefaultRootObject: index.html
+        WebACLId: !GetAtt WAFWebACL.Arn
+        Origins:
+          - Id: S3Origin
+            DomainName: !Sub
+              - '${Bucket}.s3.${AWS::Region}.amazonaws.com'
+              - Bucket: !ImportValue !Sub '${Environment}-FrontendBucketName'
+            OriginAccessControlId: !Ref AppOriginAccessControl
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+          - Id: ALBOrigin
+            DomainName: !ImportValue !Sub '${Environment}-ALBDnsName'
+            CustomOriginConfig:
+              HTTPPort: 80
+              OriginProtocolPolicy: http-only
+        DefaultCacheBehavior:
+          TargetOriginId: S3Origin
+          ViewerProtocolPolicy: redirect-to-https
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6  # CachingOptimized
+          Compress: true
+        CacheBehaviors:
+          - PathPattern: '/api/*'
+            TargetOriginId: ALBOrigin
+            ViewerProtocolPolicy: redirect-to-https
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad  # CachingDisabled
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+            CachedMethods: [GET, HEAD]
+          - PathPattern: '/ws*'
+            TargetOriginId: ALBOrigin
+            ViewerProtocolPolicy: redirect-to-https
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+            AllowedMethods: [GET, HEAD, OPTIONS, PUT, POST, PATCH, DELETE]
+            CachedMethods: [GET, HEAD]
+        CustomErrorResponses:
+          - ErrorCode: 404
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+          - ErrorCode: 403
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+        PriceClass: PriceClass_100  # US + EU only (cheapest for pilot)
+
+  # ──────────────── Admin CloudFront ────────────────
+  AdminDistribution:
+    Type: AWS::CloudFront::Distribution
+    Properties:
+      DistributionConfig:
+        Enabled: true
+        Comment: !Sub 'SocialPlatform ${Environment} - Admin Dashboard'
+        DefaultRootObject: index.html
+        WebACLId: !GetAtt WAFWebACL.Arn
+        Origins:
+          - Id: S3AdminOrigin
+            DomainName: !Sub
+              - '${Bucket}.s3.${AWS::Region}.amazonaws.com'
+              - Bucket: !ImportValue !Sub '${Environment}-AdminBucketName'
+            OriginAccessControlId: !Ref AppOriginAccessControl
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+          - Id: ALBAdminOrigin
+            DomainName: !ImportValue !Sub '${Environment}-ALBDnsName'
+            CustomOriginConfig:
+              HTTPPort: 80
+              OriginProtocolPolicy: http-only
+        DefaultCacheBehavior:
+          TargetOriginId: S3AdminOrigin
+          ViewerProtocolPolicy: redirect-to-https
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+          Compress: true
+        CacheBehaviors:
+          - PathPattern: '/api/v1/analytics*'
+            TargetOriginId: ALBAdminOrigin
+            ViewerProtocolPolicy: redirect-to-https
+            CachePolicyId: 4135ea2d-6df8-44a3-9df3-4b5a84be39ad
+            AllowedMethods: [GET, HEAD, OPTIONS]
+            CachedMethods: [GET, HEAD]
+        CustomErrorResponses:
+          - ErrorCode: 404
+            ResponseCode: 200
+            ResponsePagePath: /index.html
+        PriceClass: PriceClass_100
+
+Outputs:
+  AppDistributionDomain:
+    Value: !GetAtt AppDistribution.DomainName
+    Export:
+      Name: !Sub '${Environment}-AppDistributionDomain'
+  AdminDistributionDomain:
+    Value: !GetAtt AdminDistribution.DomainName
+    Export:
+      Name: !Sub '${Environment}-AdminDistributionDomain'

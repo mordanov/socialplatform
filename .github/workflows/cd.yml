@@ -1,0 +1,273 @@
+name: CD
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  id-token: write   # OIDC federation — no long-lived AWS secrets
+  contents: read
+
+env:
+  AWS_REGION: eu-west-1
+  ENVIRONMENT: staging
+
+jobs:
+  detect-changes:
+    name: Detect changed services
+    runs-on: ubuntu-latest
+    outputs:
+      auth: ${{ steps.filter.outputs.auth }}
+      profile: ${{ steps.filter.outputs.profile }}
+      content: ${{ steps.filter.outputs.content }}
+      comment: ${{ steps.filter.outputs.comment }}
+      like: ${{ steps.filter.outputs.like }}
+      newsfeed: ${{ steps.filter.outputs.newsfeed }}
+      search: ${{ steps.filter.outputs.search }}
+      notification: ${{ steps.filter.outputs.notification }}
+      analytics: ${{ steps.filter.outputs.analytics }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      admin: ${{ steps.filter.outputs.admin }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            auth:
+              - 'services/auth/**'
+              - 'shared/**'
+            profile:
+              - 'services/profile/**'
+              - 'shared/**'
+            content:
+              - 'services/content/**'
+              - 'shared/**'
+            comment:
+              - 'services/comment/**'
+              - 'shared/**'
+            like:
+              - 'services/like/**'
+              - 'shared/**'
+            newsfeed:
+              - 'services/newsfeed/**'
+              - 'shared/**'
+            search:
+              - 'services/search/**'
+              - 'shared/**'
+            notification:
+              - 'services/notification/**'
+              - 'shared/**'
+            analytics:
+              - 'services/analytics/**'
+              - 'shared/**'
+            frontend:
+              - 'frontend/**'
+            admin:
+              - 'admin/**'
+
+  build-and-deploy-service:
+    name: Deploy ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    needs: detect-changes
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: auth
+            port: 8001
+            changed: ${{ needs.detect-changes.outputs.auth }}
+          - service: profile
+            port: 8002
+            changed: ${{ needs.detect-changes.outputs.profile }}
+          - service: content
+            port: 8003
+            changed: ${{ needs.detect-changes.outputs.content }}
+          - service: comment
+            port: 8004
+            changed: ${{ needs.detect-changes.outputs.comment }}
+          - service: like
+            port: 8005
+            changed: ${{ needs.detect-changes.outputs.like }}
+          - service: newsfeed
+            port: 8006
+            changed: ${{ needs.detect-changes.outputs.newsfeed }}
+          - service: search
+            port: 8007
+            changed: ${{ needs.detect-changes.outputs.search }}
+          - service: notification
+            port: 8008
+            changed: ${{ needs.detect-changes.outputs.notification }}
+          - service: analytics
+            port: 8009
+            changed: ${{ needs.detect-changes.outputs.analytics }}
+
+    if: matrix.changed == 'true'
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: ecr-login
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build, tag, push image
+        env:
+          REGISTRY: ${{ steps.ecr-login.outputs.registry }}
+          IMAGE_TAG: ${{ github.sha }}
+        run: |
+          SERVICE=${{ matrix.service }}
+          IMAGE_URI="${REGISTRY}/socialplatform/${ENVIRONMENT}/${SERVICE}:${IMAGE_TAG}"
+
+          docker build \
+            --build-arg SERVICE=${SERVICE} \
+            --cache-from "${REGISTRY}/socialplatform/${ENVIRONMENT}/${SERVICE}:latest" \
+            -t "${IMAGE_URI}" \
+            -t "${REGISTRY}/socialplatform/${ENVIRONMENT}/${SERVICE}:latest" \
+            services/${SERVICE}/
+
+          docker push "${IMAGE_URI}"
+          docker push "${REGISTRY}/socialplatform/${ENVIRONMENT}/${SERVICE}:latest"
+
+          echo "IMAGE_URI=${IMAGE_URI}" >> $GITHUB_ENV
+
+      - name: Update ECS service
+        run: |
+          CLUSTER="socialplatform-${ENVIRONMENT}"
+          SERVICE_NAME="socialplatform-${ENVIRONMENT}-${{ matrix.service }}"
+
+          aws ecs update-service \
+            --cluster "${CLUSTER}" \
+            --service "${SERVICE_NAME}" \
+            --force-new-deployment \
+            --no-cli-pager
+
+      - name: Wait for service stability
+        run: |
+          aws ecs wait services-stable \
+            --cluster "socialplatform-${ENVIRONMENT}" \
+            --services "socialplatform-${ENVIRONMENT}-${{ matrix.service }}"
+
+      - name: Notify on failure
+        if: failure()
+        run: |
+          echo "::error::Deployment of ${{ matrix.service }} failed. Manual rollback:"
+          echo "::error::aws ecs update-service --cluster socialplatform-${ENVIRONMENT} --service socialplatform-${ENVIRONMENT}-${{ matrix.service }} --task-definition <previous-arn>"
+
+  deploy-frontend:
+    name: Deploy Frontend
+    runs-on: ubuntu-latest
+    needs: detect-changes
+    if: needs.detect-changes.outputs.frontend == 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Build
+        run: |
+          npm ci
+          VITE_API_BASE_URL=${{ secrets.API_BASE_URL }} npm run build
+        working-directory: frontend
+
+      - name: Sync to S3
+        run: |
+          BUCKET=$(aws cloudformation list-exports \
+            --query "Exports[?Name=='${ENVIRONMENT}-FrontendBucketName'].Value" \
+            --output text)
+          aws s3 sync frontend/dist/ s3://${BUCKET}/ --delete
+
+      - name: Invalidate CloudFront cache
+        run: |
+          DIST_ID=$(aws cloudformation list-exports \
+            --query "Exports[?Name=='${ENVIRONMENT}-AppDistributionDomain'].Value" \
+            --output text)
+          aws cloudfront create-invalidation \
+            --distribution-id "${DIST_ID}" \
+            --paths "/*"
+
+  deploy-admin:
+    name: Deploy Admin Dashboard
+    runs-on: ubuntu-latest
+    needs: detect-changes
+    if: needs.detect-changes.outputs.admin == 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: admin/package-lock.json
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Build
+        run: |
+          npm ci
+          VITE_API_BASE_URL=${{ secrets.API_BASE_URL }} npm run build
+        working-directory: admin
+
+      - name: Sync to S3
+        run: |
+          BUCKET=$(aws cloudformation list-exports \
+            --query "Exports[?Name=='${ENVIRONMENT}-AdminBucketName'].Value" \
+            --output text)
+          aws s3 sync admin/dist/ s3://${BUCKET}/ --delete
+
+      - name: Invalidate CloudFront cache
+        run: |
+          DIST_ID=$(aws cloudformation list-exports \
+            --query "Exports[?Name=='${ENVIRONMENT}-AdminDistributionDomain'].Value" \
+            --output text)
+          aws cloudfront create-invalidation \
+            --distribution-id "${DIST_ID}" \
+            --paths "/*"
+
+  deploy-infra:
+    name: Deploy Infrastructure Changes
+    runs-on: ubuntu-latest
+    needs: detect-changes
+    if: |
+      contains(github.event.head_commit.modified, 'infra/cloudformation/')
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Deploy stacks in order
+        run: |
+          for stack in 01-network 02-auth 03-data 04-messaging 05-compute 06-cdn; do
+            FILE="infra/cloudformation/${stack}.yaml"
+            if git diff --name-only HEAD~1 HEAD | grep -q "${FILE}"; then
+              echo "Deploying ${stack}..."
+              aws cloudformation deploy \
+                --template-file "${FILE}" \
+                --stack-name "socialplatform-${ENVIRONMENT}-${stack}" \
+                --parameter-overrides Environment=${ENVIRONMENT} \
+                --capabilities CAPABILITY_NAMED_IAM \
+                --no-fail-on-empty-changeset
+            fi
+          done

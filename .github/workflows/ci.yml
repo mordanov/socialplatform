@@ -1,0 +1,209 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+jobs:
+  lint-infra:
+    name: Lint CloudFormation
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install cfn-lint
+        run: pip install cfn-lint
+      - name: Lint all stacks
+        run: cfn-lint infra/cloudformation/*.yaml
+
+  detect-changes:
+    name: Detect changed services
+    runs-on: ubuntu-latest
+    outputs:
+      auth: ${{ steps.filter.outputs.auth }}
+      profile: ${{ steps.filter.outputs.profile }}
+      content: ${{ steps.filter.outputs.content }}
+      comment: ${{ steps.filter.outputs.comment }}
+      like: ${{ steps.filter.outputs.like }}
+      newsfeed: ${{ steps.filter.outputs.newsfeed }}
+      search: ${{ steps.filter.outputs.search }}
+      notification: ${{ steps.filter.outputs.notification }}
+      analytics: ${{ steps.filter.outputs.analytics }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      admin: ${{ steps.filter.outputs.admin }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            auth:
+              - 'services/auth/**'
+              - 'shared/**'
+            profile:
+              - 'services/profile/**'
+              - 'shared/**'
+            content:
+              - 'services/content/**'
+              - 'shared/**'
+            comment:
+              - 'services/comment/**'
+              - 'shared/**'
+            like:
+              - 'services/like/**'
+              - 'shared/**'
+            newsfeed:
+              - 'services/newsfeed/**'
+              - 'shared/**'
+            search:
+              - 'services/search/**'
+              - 'shared/**'
+            notification:
+              - 'services/notification/**'
+              - 'shared/**'
+            analytics:
+              - 'services/analytics/**'
+              - 'shared/**'
+            frontend:
+              - 'frontend/**'
+            admin:
+              - 'admin/**'
+
+  test-backend:
+    name: Test ${{ matrix.service }}
+    runs-on: ubuntu-latest
+    needs: detect-changes
+    if: |
+      needs.detect-changes.outputs.auth == 'true' ||
+      needs.detect-changes.outputs.profile == 'true' ||
+      needs.detect-changes.outputs.content == 'true' ||
+      needs.detect-changes.outputs.comment == 'true' ||
+      needs.detect-changes.outputs.like == 'true' ||
+      needs.detect-changes.outputs.newsfeed == 'true' ||
+      needs.detect-changes.outputs.search == 'true' ||
+      needs.detect-changes.outputs.notification == 'true' ||
+      needs.detect-changes.outputs.analytics == 'true'
+
+    strategy:
+      fail-fast: false
+      matrix:
+        service: [auth, profile, content, comment, like, newsfeed, search, notification, analytics]
+
+    services:
+      localstack:
+        image: localstack/localstack:3.3
+        ports:
+          - 4566:4566
+        env:
+          SERVICES: s3,sqs,sns,dynamodb,cognito-idp,secretsmanager
+          AWS_DEFAULT_REGION: eu-west-1
+        options: >-
+          --health-cmd "curl -s http://localhost:4566/_localstack/health | grep -q '\"s3\": \"available\"'"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+
+      postgres:
+        image: postgres:15-alpine
+        ports:
+          - 5432:5432
+        env:
+          POSTGRES_USER: socialadmin
+          POSTGRES_PASSWORD: localtest
+          POSTGRES_DB: social_db
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: services/${{ matrix.service }}/requirements.txt
+
+      - name: Install dependencies
+        run: |
+          pip install ruff black
+          pip install -r services/${{ matrix.service }}/requirements.txt
+          pip install -r shared/requirements.txt
+
+      - name: Lint (ruff)
+        run: ruff check services/${{ matrix.service }}/
+
+      - name: Format check (black)
+        run: black --check services/${{ matrix.service }}/
+
+      - name: Bootstrap LocalStack
+        run: python infra/localstack/bootstrap.py
+        env:
+          AWS_ACCESS_KEY_ID: test
+          AWS_SECRET_ACCESS_KEY: test
+          AWS_DEFAULT_REGION: eu-west-1
+
+      - name: Run tests
+        run: pytest services/${{ matrix.service }}/tests/ -v --tb=short
+        env:
+          USE_LOCALSTACK: "true"
+          AWS_ENDPOINT_URL: http://localhost:4566
+          AWS_REGION: eu-west-1
+          AWS_ACCESS_KEY_ID: test
+          AWS_SECRET_ACCESS_KEY: test
+          DATABASE_URL: postgresql+asyncpg://socialadmin:localtest@localhost:5432/social_db
+          REDIS_URL: redis://localhost:6379
+          ENVIRONMENT: test
+          SEARCH_BACKEND: postgres
+
+  test-frontend:
+    name: Test Frontend
+    runs-on: ubuntu-latest
+    needs: detect-changes
+    if: needs.detect-changes.outputs.frontend == 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - run: npm run lint
+        working-directory: frontend
+      - run: npm run test
+        working-directory: frontend
+
+  test-admin:
+    name: Test Admin Dashboard
+    runs-on: ubuntu-latest
+    needs: detect-changes
+    if: needs.detect-changes.outputs.admin == 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: admin/package-lock.json
+      - run: npm ci
+        working-directory: admin
+      - run: npm run lint
+        working-directory: admin
+      - run: npm run test
+        working-directory: admin

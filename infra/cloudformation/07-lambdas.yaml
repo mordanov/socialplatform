@@ -1,0 +1,170 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'SocialPlatform - Lambda Stack (scheduled jobs + GDPR erasure)'
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [dev, staging, prod]
+    Default: dev
+
+Resources:
+  # ──────────────── IAM Role ────────────────
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub 'socialplatform-${Environment}-lambda-role'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaSQSQueueExecutionRole
+      Policies:
+        - PolicyName: LambdaDataAccess
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - dynamodb:Query
+                  - dynamodb:DeleteItem
+                  - dynamodb:BatchWriteItem
+                Resource: '*'
+              - Effect: Allow
+                Action:
+                  - s3:ListBucket
+                  - s3:DeleteObject
+                Resource:
+                  - !Sub 'arn:aws:s3:::socialplatform-${Environment}-media-*'
+                  - !Sub 'arn:aws:s3:::socialplatform-${Environment}-media-*/*'
+              - Effect: Allow
+                Action:
+                  - secretsmanager:GetSecretValue
+                Resource: !ImportValue !Sub '${Environment}-DBSecretArn'
+
+  # ──────────────── Erasure Lambda ────────────────
+  ErasureLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub 'socialplatform-${Environment}-erasure'
+      Runtime: python3.11
+      Handler: erasure_lambda.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 300
+      MemorySize: 256
+      Code:
+        ZipFile: |
+          # placeholder — deployed via CI/CD
+          def handler(event, context): pass
+      Environment:
+        Variables:
+          ENVIRONMENT: !Ref Environment
+          AWS_REGION_NAME: !Ref AWS::Region
+          LIKES_TABLE: !ImportValue !Sub '${Environment}-LikesTableName'
+          NEWSFEED_TABLE: !ImportValue !Sub '${Environment}-NewsfeedTableName'
+          NOTIFICATIONS_TABLE: !ImportValue !Sub '${Environment}-NotificationsTableName'
+          S3_BUCKET_MEDIA: !ImportValue !Sub '${Environment}-MediaBucketName'
+
+  ErasureSQSTrigger:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      EventSourceArn: !Sub
+        - 'arn:aws:sqs:${AWS::Region}:${AWS::AccountId}:socialplatform-${Environment}-erasure'
+        - {}
+      FunctionName: !GetAtt ErasureLambda.Arn
+      BatchSize: 5
+      FunctionResponseTypes:
+        - ReportBatchItemFailures
+
+  # ──────────────── Nightly Aggregation Lambda ────────────────
+  NightlyAggregationLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub 'socialplatform-${Environment}-nightly-aggregation'
+      Runtime: python3.11
+      Handler: nightly_aggregation_lambda.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 300
+      MemorySize: 512
+      Code:
+        ZipFile: |
+          def handler(event, context): pass
+      Environment:
+        Variables:
+          ENVIRONMENT: !Ref Environment
+
+  NightlySchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub 'socialplatform-${Environment}-nightly-aggregation'
+      Description: 'Trigger nightly analytics aggregation at 01:00 UTC'
+      ScheduleExpression: 'cron(0 1 * * ? *)'
+      State: !If [IsProd, ENABLED, DISABLED]
+      Targets:
+        - Arn: !GetAtt NightlyAggregationLambda.Arn
+          Id: NightlyAggregationTarget
+
+  NightlySchedulePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt NightlyAggregationLambda.Arn
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt NightlySchedule.Arn
+
+  # ──────────────── Weekly Centrality Lambda ────────────────
+  CentralityLambda:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub 'socialplatform-${Environment}-centrality'
+      Runtime: python3.11
+      Handler: centrality_lambda.handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Timeout: 600
+      MemorySize: 1024
+      Code:
+        ZipFile: |
+          def handler(event, context): pass
+      Environment:
+        Variables:
+          ENVIRONMENT: !Ref Environment
+
+  CentralitySchedule:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub 'socialplatform-${Environment}-centrality'
+      Description: 'Weekly social graph centrality computation — Sunday 03:00 UTC'
+      ScheduleExpression: 'cron(0 3 ? * SUN *)'
+      State: !If [IsProd, ENABLED, DISABLED]
+      Targets:
+        - Arn: !GetAtt CentralityLambda.Arn
+          Id: CentralityTarget
+
+  CentralitySchedulePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt CentralityLambda.Arn
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt CentralitySchedule.Arn
+
+Conditions:
+  IsProd: !Equals [!Ref Environment, prod]
+
+Outputs:
+  ErasureLambdaArn:
+    Value: !GetAtt ErasureLambda.Arn
+    Export:
+      Name: !Sub '${Environment}-ErasureLambdaArn'
+  NightlyAggregationLambdaArn:
+    Value: !GetAtt NightlyAggregationLambda.Arn
+    Export:
+      Name: !Sub '${Environment}-NightlyAggregationLambdaArn'
+  CentralityLambdaArn:
+    Value: !GetAtt CentralityLambda.Arn
+    Export:
+      Name: !Sub '${Environment}-CentralityLambdaArn'

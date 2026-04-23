@@ -1,0 +1,133 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'SocialPlatform - Messaging Stack (SQS Queues + SNS)'
+
+Parameters:
+  Environment:
+    Type: String
+    AllowedValues: [dev, staging, prod]
+    Default: dev
+
+Resources:
+  # ──────────────── Dead Letter Queues ────────────────
+  NewsfeedDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub 'socialplatform-${Environment}-newsfeed-dlq'
+      MessageRetentionPeriod: 1209600  # 14 days
+
+  SearchDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub 'socialplatform-${Environment}-search-dlq'
+      MessageRetentionPeriod: 1209600
+
+  NotificationDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub 'socialplatform-${Environment}-notification-dlq'
+      MessageRetentionPeriod: 1209600
+
+  AnalyticsDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub 'socialplatform-${Environment}-analytics-dlq'
+      MessageRetentionPeriod: 1209600
+
+  ErasureDLQ:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub 'socialplatform-${Environment}-erasure-dlq'
+      MessageRetentionPeriod: 1209600
+
+  # ──────────────── Main Queues ────────────────
+  NewsfeedQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub 'socialplatform-${Environment}-newsfeed'
+      VisibilityTimeout: 60
+      ReceiveMessageWaitTimeSeconds: 20   # long polling
+      MessageRetentionPeriod: 345600      # 4 days
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt NewsfeedDLQ.Arn
+        maxReceiveCount: 3
+
+  SearchQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub 'socialplatform-${Environment}-search'
+      VisibilityTimeout: 120
+      ReceiveMessageWaitTimeSeconds: 20
+      MessageRetentionPeriod: 345600
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt SearchDLQ.Arn
+        maxReceiveCount: 3
+
+  NotificationQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub 'socialplatform-${Environment}-notification'
+      VisibilityTimeout: 30
+      ReceiveMessageWaitTimeSeconds: 20
+      MessageRetentionPeriod: 345600
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt NotificationDLQ.Arn
+        maxReceiveCount: 3
+
+  AnalyticsQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub 'socialplatform-${Environment}-analytics'
+      VisibilityTimeout: 60
+      ReceiveMessageWaitTimeSeconds: 20
+      MessageRetentionPeriod: 1209600    # 14 days for analytics
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt AnalyticsDLQ.Arn
+        maxReceiveCount: 5
+
+  ErasureQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub 'socialplatform-${Environment}-erasure'
+      VisibilityTimeout: 300             # GDPR erasure can take time
+      ReceiveMessageWaitTimeSeconds: 20
+      MessageRetentionPeriod: 345600
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt ErasureDLQ.Arn
+        maxReceiveCount: 3
+
+  # ──────────────── SNS (mobile push fallback) ────────────────
+  NotificationTopic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: !Sub 'socialplatform-${Environment}-push-notifications'
+      DisplayName: 'SocialPlatform Push Notifications'
+
+Outputs:
+  NewsfeedQueueUrl:
+    Value: !Ref NewsfeedQueue
+    Export:
+      Name: !Sub '${Environment}-NewsfeedQueueUrl'
+  NewsfeedQueueArn:
+    Value: !GetAtt NewsfeedQueue.Arn
+    Export:
+      Name: !Sub '${Environment}-NewsfeedQueueArn'
+  SearchQueueUrl:
+    Value: !Ref SearchQueue
+    Export:
+      Name: !Sub '${Environment}-SearchQueueUrl'
+  NotificationQueueUrl:
+    Value: !Ref NotificationQueue
+    Export:
+      Name: !Sub '${Environment}-NotificationQueueUrl'
+  AnalyticsQueueUrl:
+    Value: !Ref AnalyticsQueue
+    Export:
+      Name: !Sub '${Environment}-AnalyticsQueueUrl'
+  ErasureQueueUrl:
+    Value: !Ref ErasureQueue
+    Export:
+      Name: !Sub '${Environment}-ErasureQueueUrl'
+  NotificationTopicArn:
+    Value: !Ref NotificationTopic
+    Export:
+      Name: !Sub '${Environment}-NotificationTopicArn'

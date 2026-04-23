@@ -1,0 +1,205 @@
+version: '3.9'
+
+services:
+  localstack:
+    image: localstack/localstack:3.3
+    ports:
+      - "4566:4566"
+    environment:
+      - SERVICES=s3,sqs,sns,dynamodb,secretsmanager,iam
+      - DEBUG=0
+      - AWS_DEFAULT_REGION=eu-west-1
+      - DOCKER_HOST=unix:///var/run/docker.sock
+    volumes:
+      - localstack_data:/var/lib/localstack
+      - /var/run/docker.sock:/var/run/docker.sock
+
+  cognito-local:
+    image: jagregory/cognito-local:latest
+    ports:
+      - "9229:9229"
+    volumes:
+      - cognito_local_data:/app/.cognito
+
+  postgres:
+    image: postgres:15-alpine
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: socialadmin
+      POSTGRES_PASSWORD: localdev
+      POSTGRES_DB: social_db
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./infra/localstack/init-db.sql:/docker-entrypoint-initdb.d/init.sql
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
+
+  # All backend services
+  auth:
+    build:
+      context: .
+      dockerfile: services/auth/Dockerfile
+    ports: ["8001:8001"]
+    environment:
+      - USE_LOCALSTACK=true
+      - AWS_ENDPOINT_URL=http://localstack:4566
+      - COGNITO_ENDPOINT_URL=http://cognito-local:9229
+      - AWS_REGION=eu-west-1
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
+      - DATABASE_URL=postgresql+asyncpg://socialadmin:localdev@postgres:5432/social_db
+      - REDIS_URL=redis://redis:6379
+      - ENVIRONMENT=dev
+    env_file: [.env.local]
+    depends_on: [postgres, redis, localstack, cognito-local]
+
+  profile:
+    build:
+      context: .
+      dockerfile: services/profile/Dockerfile
+    ports: ["8002:8002"]
+    environment:
+      - USE_LOCALSTACK=true
+      - AWS_ENDPOINT_URL=http://localstack:4566
+      - AWS_REGION=eu-west-1
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
+      - DATABASE_URL=postgresql+asyncpg://socialadmin:localdev@postgres:5432/social_db
+      - REDIS_URL=redis://redis:6379
+      - ENVIRONMENT=dev
+    env_file: [.env.local]
+    depends_on: [postgres, redis, localstack]
+
+  content:
+    build:
+      context: .
+      dockerfile: services/content/Dockerfile
+    ports: ["8003:8003"]
+    environment:
+      - USE_LOCALSTACK=true
+      - AWS_ENDPOINT_URL=http://localstack:4566
+      - AWS_REGION=eu-west-1
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
+      - DATABASE_URL=postgresql+asyncpg://socialadmin:localdev@postgres:5432/social_db
+      - REDIS_URL=redis://redis:6379
+      - S3_BUCKET_MEDIA=socialplatform-dev-media-000000000000
+      - ENVIRONMENT=dev
+    env_file: [.env.local]
+    depends_on: [postgres, redis, localstack]
+
+  comment:
+    build:
+      context: .
+      dockerfile: services/comment/Dockerfile
+    ports: ["8004:8004"]
+    environment:
+      - USE_LOCALSTACK=true
+      - AWS_ENDPOINT_URL=http://localstack:4566
+      - AWS_REGION=eu-west-1
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
+      - DATABASE_URL=postgresql+asyncpg://socialadmin:localdev@postgres:5432/social_db
+      - REDIS_URL=redis://redis:6379
+      - ENVIRONMENT=dev
+    env_file: [.env.local]
+    depends_on: [postgres, redis, localstack]
+
+  like:
+    build:
+      context: .
+      dockerfile: services/like/Dockerfile
+    ports: ["8005:8005"]
+    environment:
+      - USE_LOCALSTACK=true
+      - AWS_ENDPOINT_URL=http://localstack:4566
+      - AWS_REGION=eu-west-1
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
+      - REDIS_URL=redis://redis:6379
+      - LIKES_TABLE=socialplatform-dev-likes
+      - ENVIRONMENT=dev
+    env_file: [.env.local]
+    depends_on: [redis, localstack]
+
+  newsfeed:
+    build:
+      context: .
+      dockerfile: services/newsfeed/Dockerfile
+    ports: ["8006:8006"]
+    environment:
+      - USE_LOCALSTACK=true
+      - AWS_ENDPOINT_URL=http://localstack:4566
+      - AWS_REGION=eu-west-1
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
+      - REDIS_URL=redis://redis:6379
+      - NEWSFEED_TABLE=socialplatform-dev-newsfeed
+      - NEWSFEED_QUEUE_URL=http://localstack:4566/000000000000/socialplatform-dev-newsfeed
+      - ENVIRONMENT=dev
+    env_file: [.env.local]
+    depends_on: [redis, localstack]
+
+  search:
+    build:
+      context: .
+      dockerfile: services/search/Dockerfile
+    ports: ["8007:8007"]
+    environment:
+      - USE_LOCALSTACK=true
+      - AWS_ENDPOINT_URL=http://localstack:4566
+      - AWS_REGION=eu-west-1
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
+      - DATABASE_URL=postgresql+asyncpg://socialadmin:localdev@postgres:5432/social_db
+      - SEARCH_BACKEND=postgres
+      - SEARCH_QUEUE_URL=http://localstack:4566/000000000000/socialplatform-dev-search
+      - ENVIRONMENT=dev
+    env_file: [.env.local]
+    depends_on: [postgres, localstack]
+
+  notification:
+    build:
+      context: .
+      dockerfile: services/notification/Dockerfile
+    ports: ["8008:8008"]
+    environment:
+      - USE_LOCALSTACK=true
+      - AWS_ENDPOINT_URL=http://localstack:4566
+      - AWS_REGION=eu-west-1
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
+      - REDIS_URL=redis://redis:6379
+      - NOTIFICATIONS_TABLE=socialplatform-dev-notifications
+      - NOTIFICATION_QUEUE_URL=http://localstack:4566/000000000000/socialplatform-dev-notification
+      - ENVIRONMENT=dev
+    env_file: [.env.local]
+    depends_on: [redis, localstack]
+
+  analytics:
+    build:
+      context: .
+      dockerfile: services/analytics/Dockerfile
+    ports: ["8009:8009"]
+    environment:
+      - USE_LOCALSTACK=true
+      - AWS_ENDPOINT_URL=http://localstack:4566
+      - AWS_REGION=eu-west-1
+      - AWS_ACCESS_KEY_ID=test
+      - AWS_SECRET_ACCESS_KEY=test
+      - DATABASE_URL=postgresql+asyncpg://socialadmin:localdev@postgres:5432/social_db
+      - REDIS_URL=redis://redis:6379
+      - ANALYTICS_QUEUE_URL=http://localstack:4566/000000000000/socialplatform-dev-analytics
+      - ENVIRONMENT=dev
+    env_file: [.env.local]
+    depends_on: [postgres, redis, localstack]
+
+volumes:
+  localstack_data:
+  postgres_data:
+  cognito_local_data:
