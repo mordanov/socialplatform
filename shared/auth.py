@@ -1,7 +1,7 @@
 """JWT verification middleware for FastAPI services."""
+import os
 import httpx
 from functools import lru_cache
-from typing import Optional
 
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
@@ -18,14 +18,20 @@ def get_jwks(jwks_uri: str) -> dict:
 
 
 def decode_token(token: str, cognito_pool_id: str, region: str, client_id: str) -> dict:
-    jwks_uri = f"https://cognito-idp.{region}.amazonaws.com/{cognito_pool_id}/.well-known/jwks.json"
+    # Use COGNITO_ENDPOINT_URL when set (local cognito-local); fall back to real AWS.
+    cognito_base = os.environ.get("COGNITO_ENDPOINT_URL", "").rstrip("/")
+    if cognito_base:
+        jwks_uri = f"{cognito_base}/{cognito_pool_id}/.well-known/jwks.json"
+    else:
+        jwks_uri = f"https://cognito-idp.{region}.amazonaws.com/{cognito_pool_id}/.well-known/jwks.json"
     jwks = get_jwks(jwks_uri)
     try:
+        # Cognito access tokens carry client_id, not aud — skip audience validation.
         payload = jwt.decode(
             token,
             jwks,
             algorithms=["RS256"],
-            audience=client_id,
+            options={"verify_aud": False},
         )
         return payload
     except JWTError as e:

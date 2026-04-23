@@ -50,12 +50,16 @@ async def _deliver_to_user(user_id: str, message: dict):
 async def _sqs_consumer():
     """Background loop: poll SQS notification queue and fan-out via WebSocket."""
     sqs = _sqs_client()
+    loop = asyncio.get_event_loop()
     while True:
         try:
-            resp = sqs.receive_message(
-                QueueUrl=settings.notification_queue_url,
-                MaxNumberOfMessages=10,
-                WaitTimeSeconds=20,
+            resp = await loop.run_in_executor(
+                None,
+                lambda: sqs.receive_message(
+                    QueueUrl=settings.notification_queue_url,
+                    MaxNumberOfMessages=10,
+                    WaitTimeSeconds=20,
+                ),
             )
             for msg in resp.get("Messages", []):
                 envelope = json.loads(msg["Body"])
@@ -66,11 +70,14 @@ async def _sqs_consumer():
                         "type": envelope.get("event_type"),
                         "data": payload,
                     })
-                sqs.delete_message(
-                    QueueUrl=settings.notification_queue_url,
-                    ReceiptHandle=msg["ReceiptHandle"],
+                await loop.run_in_executor(
+                    None,
+                    lambda h=msg["ReceiptHandle"]: sqs.delete_message(
+                        QueueUrl=settings.notification_queue_url,
+                        ReceiptHandle=h,
+                    ),
                 )
-        except Exception as e:
+        except Exception:
             await asyncio.sleep(5)
 
 

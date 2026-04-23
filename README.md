@@ -4,38 +4,88 @@ A full-featured social networking platform built with React.js + FastAPI on AWS.
 
 ## Quick Start (Local Development)
 
+Everything runs in Docker — no local Python or Node installs required beyond Docker itself.
+
 ### Prerequisites
 - Docker + Docker Compose
-- Python 3.11+
-- Node.js 20+
-- AWS CLI v2
+- Python 3.11+ (only for `bootstrap.py` and `seed_users.py` — needs `boto3` and `httpx`)
 
-### 1. Start LocalStack + infrastructure
+```bash
+pip install boto3 httpx
+```
+
+### 1. Start infrastructure (LocalStack, Postgres, Redis, Cognito)
+
+```bash
+docker compose -f docker-compose.localstack.yml up -d localstack cognito-local postgres redis
+
+# Wait ~10 s for LocalStack to be ready, then create AWS resources:
+python infra/localstack/bootstrap.py
+# → Writes COGNITO_USER_POOL_ID and COGNITO_CLIENT_ID into .env.local
+```
+
+### 2. Start all backend services + gateway + frontend
+
 ```bash
 docker compose -f docker-compose.localstack.yml up -d
+```
 
-# Wait ~10s for LocalStack to be ready, then bootstrap resources:
+All services start together:
+
+| URL | What it is |
+|---|---|
+| http://localhost:8000 | API gateway (nginx) — single entry point for all APIs |
+| http://localhost:5173 | Frontend (Vite dev server, hot-reload) |
+| http://localhost:5174 | Admin dashboard (Vite dev server, hot-reload) |
+
+Individual service ports (8001–8009) are also exposed for direct debugging.
+
+### 3. Seed test users (first run only)
+
+```bash
+python infra/localstack/seed_users.py
+```
+
+This creates two accounts you can log in with immediately:
+
+| Email | Password | Role |
+|---|---|---|
+| user@example.com | Test1234! | Regular user |
+| admin@example.com | Admin1234! | Admin (access to dashboard at :5174) |
+
+### 4. Verify everything is up
+
+```bash
+curl http://localhost:8000/health            # gateway → auth service
+curl http://localhost:8000/api/v1/auth/health
+```
+
+### Rebuilding after code changes
+
+```bash
+# Rebuild a single service (e.g. content):
+docker compose -f docker-compose.localstack.yml up -d --build content
+
+# Rebuild everything:
+docker compose -f docker-compose.localstack.yml up -d --build
+```
+
+### Resetting local state
+
+```bash
+# Wipe all data (Postgres, DynamoDB, Cognito users) and start fresh:
+docker compose -f docker-compose.localstack.yml down -v
+docker compose -f docker-compose.localstack.yml up -d localstack cognito-local postgres redis
 python infra/localstack/bootstrap.py
-```
-
-### 2. Start all services
-```bash
-docker compose up
-```
-
-### 3. Start frontend
-```bash
-cd frontend && npm install && npm run dev
-# → http://localhost:5173
-
-cd admin && npm install && npm run dev
-# → http://localhost:5174 (admin dashboard)
+docker compose -f docker-compose.localstack.yml up -d
+python infra/localstack/seed_users.py
 ```
 
 ## Services
 
 | Service | Port | Description |
 |---|---|---|
+| gateway | 8000 | nginx API gateway — routes all `/api/v1/*` and `/ws` |
 | auth | 8001 | Authentication (Cognito wrapper) |
 | profile | 8002 | User profiles + follow graph |
 | content | 8003 | Posts + media |
@@ -45,6 +95,8 @@ cd admin && npm install && npm run dev
 | search | 8007 | Full-text search |
 | notification | 8008 | WebSocket + push notifications |
 | analytics | 8009 | Analytics ingestion + API |
+| frontend | 5173 | React frontend (Vite) |
+| admin | 5174 | Admin dashboard (Vite) |
 
 ## Architecture
 

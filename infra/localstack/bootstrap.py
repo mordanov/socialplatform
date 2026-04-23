@@ -143,6 +143,8 @@ def create_cognito():
         "COGNITO_USER_POOL_ID": pool_id,
         "COGNITO_CLIENT_ID": client_id,
         "COGNITO_ENDPOINT_URL": COGNITO_ENDPOINT,
+        "VITE_COGNITO_CLIENT_ID": client_id,
+        "VITE_COGNITO_DOMAIN": COGNITO_ENDPOINT,
     }
     try:
         with open(env_path) as f:
