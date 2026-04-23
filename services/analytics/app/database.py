@@ -16,7 +16,7 @@ async def init_db():
     async with engine.begin() as conn:
         # Ensure analytics schema exists
         await conn.execute(text("CREATE SCHEMA IF NOT EXISTS analytics"))
-        await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(Base.metadata.create_all, checkfirst=True)
 
 
 async def get_db():

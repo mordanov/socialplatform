@@ -8,7 +8,7 @@ ok()   { echo "[start.sh] ✓ $*"; }
 fail() { echo "[start.sh] ✗ $*" >&2; exit 1; }
 
 wait_for_http() {
-    local name="$1" url="$2" retries=30
+    local name="$1" url="$2" retries="${3:-30}"
     log "Waiting for $name ..."
     for i in $(seq 1 $retries); do
         if curl -sf "$url" -o /dev/null 2>/dev/null; then
@@ -20,24 +20,37 @@ wait_for_http() {
     fail "$name did not become ready after $((retries * 2))s"
 }
 
+wait_for_port() {
+    local name="$1" host="$2" port="$3" retries=30
+    log "Waiting for $name ..."
+    for i in $(seq 1 $retries); do
+        if nc -z "$host" "$port" 2>/dev/null; then
+            ok "$name is up"
+            return 0
+        fi
+        sleep 2
+    done
+    fail "$name did not become ready after $((retries * 2))s"
+}
+
 # ── step 1: clean slate ───────────────────────────────────────────────────────
 
 log "Stopping and removing existing containers ..."
-$COMPOSE down --remove-orphans || true
+$COMPOSE down -v --remove-orphans || true
 
 # ── step 2: start infrastructure ─────────────────────────────────────────────
 
 log "Starting infrastructure (LocalStack, Cognito, Postgres, Redis) ..."
 $COMPOSE up -d localstack cognito-local postgres redis
 
-wait_for_http "LocalStack"    "http://localhost:4566/_localstack/health"
-wait_for_http "cognito-local" "http://localhost:9229"
-sleep 3  # let Postgres finish init
+wait_for_http "LocalStack"  "http://localhost:4566/_localstack/health"
+wait_for_port "cognito-local" "localhost" "9229"
+wait_for_port "Postgres"      "localhost" "5432"
 
 # ── step 3: bootstrap AWS resources ──────────────────────────────────────────
 
 log "Bootstrapping LocalStack resources ..."
-python infra/localstack/bootstrap.py
+python3 infra/localstack/bootstrap.py
 ok "Bootstrap complete — .env.local updated with Cognito IDs"
 
 # ── step 4: build and start all services ─────────────────────────────────────
@@ -45,13 +58,13 @@ ok "Bootstrap complete — .env.local updated with Cognito IDs"
 log "Building and starting all services ..."
 $COMPOSE up -d --build
 
-wait_for_http "API gateway"  "http://localhost:8000/health"
-wait_for_http "Auth service" "http://localhost:8000/api/v1/auth/health"
+wait_for_http "API gateway"  "http://localhost:8000/health"      60
+wait_for_http "Auth service" "http://localhost:8001/health"         60
 
 # ── step 5: seed test users ───────────────────────────────────────────────────
 
 log "Seeding test users ..."
-python infra/localstack/seed_users.py
+python3 infra/localstack/seed_users.py
 
 # ── done ──────────────────────────────────────────────────────────────────────
 
