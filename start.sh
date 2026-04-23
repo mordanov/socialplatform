@@ -36,7 +36,7 @@ wait_for_port() {
 # ── step 1: clean slate ───────────────────────────────────────────────────────
 
 log "Stopping and removing existing containers ..."
-$COMPOSE down -v --remove-orphans || true
+$COMPOSE down --remove-orphans || true
 
 # ── step 2: start infrastructure ─────────────────────────────────────────────
 
