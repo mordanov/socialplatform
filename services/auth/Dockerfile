@@ -5,8 +5,10 @@ WORKDIR /app
 COPY services/auth/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY shared /app/shared
-COPY services/auth/ .
+COPY shared ./shared
+COPY services/auth ./services/auth
+
+WORKDIR /app/services/auth
 
 EXPOSE 8001
 

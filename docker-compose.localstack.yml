@@ -199,6 +199,28 @@ services:
     env_file: [.env.local]
     depends_on: [postgres, redis, localstack]
 
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.dev
+    ports: ["5173:5173"]
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+      - ./.env.local:/app/.env.local:ro
+    depends_on: [auth]
+
+  admin:
+    build:
+      context: ./admin
+      dockerfile: Dockerfile.dev
+    ports: ["5174:5174"]
+    volumes:
+      - ./admin:/app
+      - /app/node_modules
+      - ./.env.local:/app/.env.local:ro
+    depends_on: [analytics]
+
 volumes:
   localstack_data:
   postgres_data:

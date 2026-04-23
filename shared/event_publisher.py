@@ -7,7 +7,7 @@ from typing import Any
 import boto3
 from botocore.config import Config
 
-from .config import BaseSettings
+from config import BaseSettings
 
 
 def get_sqs_client(settings: BaseSettings):

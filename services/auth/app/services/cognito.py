@@ -50,9 +50,9 @@ async def login_user(email: str, password: str) -> dict:
         result = resp["AuthenticationResult"]
         return {
             "access_token": result["AccessToken"],
-            "id_token": result["IdToken"],
-            "refresh_token": result["RefreshToken"],
-            "expires_in": result["ExpiresIn"],
+            "id_token": result.get("IdToken", ""),
+            "refresh_token": result.get("RefreshToken", ""),
+            "expires_in": result.get("ExpiresIn", 3600),
         }
     except ClientError as e:
         code = e.response["Error"]["Code"]

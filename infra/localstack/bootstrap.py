@@ -9,12 +9,14 @@ import time
 import sys
 
 ENDPOINT = "http://localhost:4566"
+COGNITO_ENDPOINT = "http://localhost:9229"
 REGION = "eu-west-1"
 
 def client(service):
+    endpoint = COGNITO_ENDPOINT if service == "cognito-idp" else ENDPOINT
     return boto3.client(
         service,
-        endpoint_url=ENDPOINT,
+        endpoint_url=endpoint,
         region_name=REGION,
         aws_access_key_id="test",
         aws_secret_access_key="test",
@@ -139,6 +141,7 @@ def create_cognito():
     with open(".env.local", "a") as f:
         f.write(f"\nCOGNITO_USER_POOL_ID={pool_id}\n")
         f.write(f"COGNITO_CLIENT_ID={client_id}\n")
+        f.write(f"COGNITO_ENDPOINT_URL={COGNITO_ENDPOINT}\n")
 
 
 def create_sns():
