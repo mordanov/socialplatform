@@ -137,11 +137,37 @@ def create_cognito():
     print(f"  ✓ Cognito User Pool: {pool_id}")
     print(f"  ✓ Cognito Client ID: {client_id}")
 
-    # Write to .env.local for convenience
-    with open(".env.local", "a") as f:
-        f.write(f"\nCOGNITO_USER_POOL_ID={pool_id}\n")
-        f.write(f"COGNITO_CLIENT_ID={client_id}\n")
-        f.write(f"COGNITO_ENDPOINT_URL={COGNITO_ENDPOINT}\n")
+    # Update .env.local, replacing any existing COGNITO_* lines
+    env_path = ".env.local"
+    replacements = {
+        "COGNITO_USER_POOL_ID": pool_id,
+        "COGNITO_CLIENT_ID": client_id,
+        "COGNITO_ENDPOINT_URL": COGNITO_ENDPOINT,
+    }
+    try:
+        with open(env_path) as f:
+            lines = f.readlines()
+    except FileNotFoundError:
+        lines = []
+
+    written = set()
+    new_lines = []
+    for line in lines:
+        key = line.split("=")[0].strip()
+        if key in replacements:
+            if key not in written:
+                new_lines.append(f"{key}={replacements[key]}\n")
+                written.add(key)
+            # drop duplicate occurrences
+        else:
+            new_lines.append(line)
+
+    for key, val in replacements.items():
+        if key not in written:
+            new_lines.append(f"{key}={val}\n")
+
+    with open(env_path, "w") as f:
+        f.writelines(new_lines)
 
 
 def create_sns():
