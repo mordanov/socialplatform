@@ -9,7 +9,6 @@ from typing import Dict, Set
 import boto3
 import redis.asyncio as aioredis
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Depends, Query, HTTPException
-from fastapi.middleware.cors import CORSMiddleware
 
 from .config import Settings
 from .schemas import NotificationOut
@@ -92,7 +91,6 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Notification Service", lifespan=lifespan,
               docs_url="/docs" if settings.environment != "prod" else None)
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 
 @app.get("/health")

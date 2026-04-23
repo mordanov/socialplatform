@@ -4,7 +4,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../../shared"))
 
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Depends, Query as QParam
-from fastapi.middleware.cors import CORSMiddleware
 from pydantic import Field
 import boto3
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
@@ -75,7 +74,6 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Search Service", lifespan=lifespan,
               docs_url="/docs" if settings.environment != "prod" else None)
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 
 @app.get("/health")
