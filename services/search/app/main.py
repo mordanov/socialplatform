@@ -1,5 +1,6 @@
 """Search Service — OpenSearch (prod) / PostgreSQL ILIKE (LocalStack/dev)."""
 import asyncio, json, sys, os
+from functools import partial
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../../shared"))
 
 from contextlib import asynccontextmanager
@@ -45,17 +46,21 @@ async def _consume_index_events():
     sqs = _sqs()
     while True:
         try:
-            resp = sqs.receive_message(
-                QueueUrl=settings.search_queue_url,
-                MaxNumberOfMessages=10,
-                WaitTimeSeconds=20,
+            resp = await asyncio.to_thread(
+                partial(sqs.receive_message,
+                    QueueUrl=settings.search_queue_url,
+                    MaxNumberOfMessages=10,
+                    WaitTimeSeconds=20,
+                )
             )
             for msg in resp.get("Messages", []):
                 envelope = json.loads(msg["Body"])
                 # In OpenSearch mode: index document. In postgres mode: no-op (queries run live).
-                sqs.delete_message(
-                    QueueUrl=settings.search_queue_url,
-                    ReceiptHandle=msg["ReceiptHandle"],
+                await asyncio.to_thread(
+                    partial(sqs.delete_message,
+                        QueueUrl=settings.search_queue_url,
+                        ReceiptHandle=msg["ReceiptHandle"],
+                    )
                 )
         except Exception:
             await asyncio.sleep(5)

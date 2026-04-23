@@ -1,5 +1,6 @@
 """Newsfeed Service — fan-out-on-write to DynamoDB, Redis cache."""
 import asyncio, json, sys, os
+from functools import partial
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../../shared"))
 
 from contextlib import asynccontextmanager
@@ -51,10 +52,12 @@ async def _fanout_worker():
     ddb = _ddb()
     while True:
         try:
-            resp = sqs.receive_message(
-                QueueUrl=settings.newsfeed_queue_url,
-                MaxNumberOfMessages=10,
-                WaitTimeSeconds=20,
+            resp = await asyncio.to_thread(
+                partial(sqs.receive_message,
+                    QueueUrl=settings.newsfeed_queue_url,
+                    MaxNumberOfMessages=10,
+                    WaitTimeSeconds=20,
+                )
             )
             for msg in resp.get("Messages", []):
                 envelope = json.loads(msg["Body"])
@@ -63,27 +66,28 @@ async def _fanout_worker():
                 author_id = payload.get("author_id")
 
                 if post_id and author_id:
-                    # In production: fetch follower list from Profile service or DB
-                    # For pilot: write to author's own feed as demonstration
                     ttl = int((datetime.now(timezone.utc) + timedelta(days=30)).timestamp())
-                    ddb.put_item(
-                        TableName=settings.newsfeed_table,
-                        Item={
-                            "user_id": {"S": author_id},
-                            "created_at": {"S": payload.get("created_at", datetime.now(timezone.utc).isoformat())},
-                            "post_id": {"S": post_id},
-                            "post_type": {"S": payload.get("post_type", "text")},
-                            "author_id": {"S": author_id},
-                            "ttl": {"N": str(ttl)},
-                        },
+                    await asyncio.to_thread(
+                        partial(ddb.put_item,
+                            TableName=settings.newsfeed_table,
+                            Item={
+                                "user_id": {"S": author_id},
+                                "created_at": {"S": payload.get("created_at", datetime.now(timezone.utc).isoformat())},
+                                "post_id": {"S": post_id},
+                                "post_type": {"S": payload.get("post_type", "text")},
+                                "author_id": {"S": author_id},
+                                "ttl": {"N": str(ttl)},
+                            },
+                        )
                     )
-                    # Invalidate feed cache for this user
                     if redis_client:
                         await redis_client.delete(f"feed:{author_id}")
 
-                sqs.delete_message(
-                    QueueUrl=settings.newsfeed_queue_url,
-                    ReceiptHandle=msg["ReceiptHandle"],
+                await asyncio.to_thread(
+                    partial(sqs.delete_message,
+                        QueueUrl=settings.newsfeed_queue_url,
+                        ReceiptHandle=msg["ReceiptHandle"],
+                    )
                 )
         except Exception:
             await asyncio.sleep(5)
@@ -134,7 +138,7 @@ async def get_feed(
             "created_at": {"S": cursor},
         }
 
-    resp = ddb.query(**kwargs)
+    resp = await asyncio.to_thread(partial(ddb.query, **kwargs))
     items = resp.get("Items", [])
     next_cursor = None
     if "LastEvaluatedKey" in resp:

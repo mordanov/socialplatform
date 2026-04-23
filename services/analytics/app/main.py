@@ -1,5 +1,6 @@
 """Analytics Service — event ingestion + metrics API."""
 import asyncio, json, sys, os
+from functools import partial
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../../../shared"))
 
 from contextlib import asynccontextmanager
@@ -40,10 +41,12 @@ async def _ingest_events():
     sqs = _sqs()
     while True:
         try:
-            resp = sqs.receive_message(
-                QueueUrl=settings.analytics_queue_url,
-                MaxNumberOfMessages=10,
-                WaitTimeSeconds=20,
+            resp = await asyncio.to_thread(
+                partial(sqs.receive_message,
+                    QueueUrl=settings.analytics_queue_url,
+                    MaxNumberOfMessages=10,
+                    WaitTimeSeconds=20,
+                )
             )
             msgs = resp.get("Messages", [])
             if msgs:
@@ -57,14 +60,15 @@ async def _ingest_events():
                             occurred_at=datetime.now(timezone.utc),
                         )
                         db.add(event)
-                        # Increment real-time Redis counters
                         if redis_client:
                             await redis_client.incr(f"counter:{event.event_type}")
                     await db.commit()
                 for msg in msgs:
-                    sqs.delete_message(
-                        QueueUrl=settings.analytics_queue_url,
-                        ReceiptHandle=msg["ReceiptHandle"],
+                    await asyncio.to_thread(
+                        partial(sqs.delete_message,
+                            QueueUrl=settings.analytics_queue_url,
+                            ReceiptHandle=msg["ReceiptHandle"],
+                        )
                     )
         except Exception:
             await asyncio.sleep(5)
